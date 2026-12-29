@@ -1,4 +1,4 @@
-import { CLOSING_FALLBACK } from "./questions";
+import { CLOSING_FALLBACK } from "./questions.ts";
 
 export type AiProvider = "gemini" | "grok" | "none";
 
@@ -44,15 +44,21 @@ const CLOSING_SYSTEM = `你是一位安靜的音樂合作者，也像在做一�
 - 不要加標題，也不要寫出「統整」或「聲音」這兩個詞當段落名。`;
 
 export function aiProvider(): AiProvider {
-  if (process.env.GEMINI_API_KEY?.trim()) return "gemini";
   if (process.env.XAI_API_KEY?.trim()) return "grok";
+  if (process.env.GEMINI_API_KEY?.trim()) return "gemini";
   return "none";
 }
 
 function cleanLine(raw: string): string {
-  let t = raw.replace(/```[\s\S]*?```/g, " ").replace(/\s+/g, " ").trim();
+  let t = raw
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
   t = t.replace(/^(回應|回覆|詩句)\s*[:：]\s*/, "");
-  t = t.replace(/^["「『]+/, "").replace(/["」』]+$/, "").trim();
+  t = t
+    .replace(/^["「『]+/, "")
+    .replace(/["」』]+$/, "")
+    .trim();
   const matched = t.match(/^.{1,80}?[。！？!?]/);
   const line = (matched ? matched[0] : t).trim();
   return line.slice(0, 80);
@@ -61,7 +67,10 @@ function cleanLine(raw: string): string {
 function cleanPassage(raw: string): string {
   let t = raw.replace(/```[\s\S]*?```/g, " ").trim();
   t = t.replace(/^(結尾|短文)\s*[:：]\s*/, "");
-  t = t.replace(/^["「『]+/, "").replace(/["」』]+$/, "").trim();
+  t = t
+    .replace(/^["「『]+/, "")
+    .replace(/["」』]+$/, "")
+    .trim();
   t = t.replace(/\n{3,}/g, "\n\n");
   return t.slice(0, 1200);
 }
@@ -138,51 +147,99 @@ async function geminiComplete(
     candidates?: { content?: { parts?: GeminiPart[] }; finishReason?: string }[];
   };
   const raw = geminiVisibleText(body);
-  if (!raw) console.error("gemini feedback empty", model, body.candidates?.[0]?.finishReason ?? "none");
+  if (!raw)
+    console.error("gemini feedback empty", model, body.candidates?.[0]?.finishReason ?? "none");
   return raw || null;
 }
-async function complete(system: string, user: string, maxTokens: number): Promise<string | null> {
-  const provider = aiProvider();
-  if (provider === "none") return null;
-  const tokens = Math.max(maxTokens, 512);
-  try {
-    if (provider === "gemini") {
-      const primary = geminiModel();
-      const first = await geminiComplete(primary, system, user, tokens);
-      if (first) return first;
-      if (primary === DEFAULT_GEMINI_MODEL) return null;
-      return geminiComplete(DEFAULT_GEMINI_MODEL, system, user, tokens);
-    }
 
-    const model = process.env.XAI_MODEL?.trim() || "grok-4.5";
-    const res = await fetch("https://api.x.ai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${process.env.XAI_API_KEY!.trim()}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0.85,
-        max_tokens: tokens,
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: user },
-        ],
-      }),
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!res.ok) {
-      console.error("grok feedback failed", res.status);
-      return null;
-    }
-    const body = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
-    const raw = textOf(body.choices?.[0]?.message?.content);
-    return raw.trim() ? raw : null;
-  } catch (err) {
-    console.error("poetic response failed", err);
+const DEFAULT_GROK_MODEL = "grok-4.5";
+
+function grokModel(): string {
+  return process.env.XAI_MODEL?.trim() || DEFAULT_GROK_MODEL;
+}
+
+function logAnswered(provider: "grok" | "gemini", model: string): void {
+  console.info("[sound-ai] answered", provider, model);
+}
+
+async function grokComplete(
+  model: string,
+  system: string,
+  user: string,
+  maxTokens: number,
+): Promise<string | null> {
+  const res = await fetch("https://api.x.ai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${process.env.XAI_API_KEY!.trim()}`,
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0.85,
+      max_tokens: maxTokens,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: user },
+      ],
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok) {
+    console.error("grok feedback failed", res.status);
     return null;
   }
+  const body = (await res.json()) as { choices?: { message?: { content?: unknown } }[] };
+  const raw = textOf(body.choices?.[0]?.message?.content);
+  return raw.trim() ? raw : null;
+}
+
+async function geminiCompleteWithFallback(
+  system: string,
+  user: string,
+  maxTokens: number,
+): Promise<{ text: string; model: string } | null> {
+  const primary = geminiModel();
+  const first = await geminiComplete(primary, system, user, maxTokens);
+  if (first) return { text: first, model: primary };
+  if (primary === DEFAULT_GEMINI_MODEL) return null;
+  const fallback = await geminiComplete(DEFAULT_GEMINI_MODEL, system, user, maxTokens);
+  return fallback ? { text: fallback, model: DEFAULT_GEMINI_MODEL } : null;
+}
+
+async function complete(system: string, user: string, maxTokens: number): Promise<string | null> {
+  const tokens = Math.max(maxTokens, 512);
+  const hasGrok = Boolean(process.env.XAI_API_KEY?.trim());
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  if (!hasGrok && !hasGemini) return null;
+
+  if (hasGrok) {
+    const model = grokModel();
+    try {
+      const grok = await grokComplete(model, system, user, tokens);
+      if (grok) {
+        logAnswered("grok", model);
+        return grok;
+      }
+    } catch (err) {
+      console.error("grok feedback failed", err);
+    }
+    if (hasGemini) console.info("[sound-ai] grok failed, falling back to gemini");
+  }
+
+  if (hasGemini) {
+    try {
+      const gemini = await geminiCompleteWithFallback(system, user, tokens);
+      if (gemini) {
+        logAnswered("gemini", gemini.model);
+        return gemini.text;
+      }
+    } catch (err) {
+      console.error("poetic response failed", err);
+    }
+  }
+
+  return null;
 }
 
 export async function poeticLine(title: string, text: string): Promise<string | null> {

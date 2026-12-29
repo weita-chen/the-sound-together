@@ -37,7 +37,7 @@ function messageOf(err: unknown): string {
 
 function providerLine(provider: StudioGate["provider"]): string {
   if (provider === "gemini") return "詩句由 Gemini 寫下。";
-  if (provider === "grok") return "尚未設定 Gemini，詩句先由 Grok 寫下。";
+  if (provider === "grok") return "詩句由 Grok 寫下。";
   return "還沒接上寫詩的服務。回答仍會留下。";
 }
 
